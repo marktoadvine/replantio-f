@@ -1,10 +1,12 @@
-# Replantio
+# Fauna
 
-Live at https://replantio.com. Reforestation intelligence on a map. Draw a box anywhere on Earth and Canopy tells you
-which tree species are likely to flourish there, how fast they will grow, how much
-carbon they will hold, and how much shade they will cast. Built for people planning
-restoration and public policy studies, as a screening tool: it narrows 1,021 candidate
-species to a defensible shortlist, it does not replace a site visit or a forester.
+Biodiversity risk screening on a map. Draw a plot of land anywhere on Earth and Fauna
+tells you which birds and mammals have actually been recorded there, which of them are
+threatened, whether the plot touches protected land, and which of the IFC Performance
+Standard 6 critical-habitat criteria a full assessment would need to test. Built for
+site screening — due diligence, siting studies, TNFD and CSRD groundwork — as a
+screening tool: it tells you where to look and what to ask, it does not replace a field
+survey by a qualified ecologist.
 
 No build step, no backend, no API keys. Open `index.html` from any static server:
 
@@ -13,184 +15,189 @@ python3 -m http.server 8877
 open http://localhost:8877
 ```
 
-Analyses are shareable: the drawn area is encoded in the URL hash
-(`#p=lat,lng;lat,lng;...`; the legacy `#a=south,west,north,east` box form still works).
+Screenings are shareable: the drawn area is encoded in the URL hash
+(`#p=lat,lng;lat,lng;...`).
 
-## How an analysis works
+## How a screening works
 
 1. You draw the study area: click to drop vertices, close the polygon by clicking the
-   first point or double-clicking. One click analyzes a ~1 km plot, two clicks make a
-   rectangle between the corners, Escape cancels. Site data is sampled at the
-   polygon's centroid; area comes from the polygon itself.
-2. Canopy fetches, for the area centroid:
-   - 10 years of daily temperature, precipitation, solar radiation, humidity and
-     cloud cover (Open-Meteo ERA5 archive), aggregated in the browser,
-   - topsoil pH (SoilGrids 2.0 point query),
-   - slope and aspect from a 3x3 sample of the 90 m Copernicus DEM,
-   - a place name and country (BigDataCloud reverse geocoding).
-3. Every species in `data/species.json` is scored against the site (see model below).
-4. Each species is flagged native or introduced for the analyzed country (Kew WCVP
-   ranges in `data/natives.json`), with a "Native here" filter for restoration use.
-5. The top species are checked against GBIF: occurrence records within ~50 km of the
-   box appear as a "nearby" mark, independent observational evidence.
+   first point or double-clicking. One click screens a ~1 km plot, two clicks make a
+   rectangle between the corners, Escape cancels.
+2. Fauna asks GBIF which bird and mammal species have occurrence records inside the
+   polygon, with a per-species record count and the year span of the record set.
+3. Each species is resolved against the GBIF backbone (genus-level and subspecies
+   matches are dropped) and given its IUCN Red List category.
+4. For the species that could move the verdict — threatened and near-threatened only —
+   a month histogram of local records is pulled to detect seasonal concentration.
+5. Protected areas within ~5 km are fetched from OpenStreetMap via Overpass and tested
+   for overlap with the polygon.
+6. The result is screened against the PS6 critical-habitat criteria and reduced to a
+   risk tier, a disclosure summary, and a ranked species list. CSV and JSON export.
 
-## The suitability model
+## The screening model
 
-The scoring follows the published FAO EcoCrop model (Hijmans' implementation in the R
-`dismo` package and DIVA-GIS): each factor is a trapezoidal membership function over
-the species' absolute and optimal ranges, factors combine by minimum (Liebig's law of
-the most limiting factor), and the growing season is the best window among 12 candidate
-start months. Scores read as: 0 not suitable, up to 0.2 very marginal, 0.4 marginal,
-0.6 suitable, 0.8 very suitable, 1.0 excellent.
+There is no FAO EcoCrop for animals. The plant tool this was forked from scored species
+against published climate envelopes; no equivalent envelope set exists for fauna, and
+animals are not limited by the same axes — they are limited by habitat structure, prey
+base, patch area and connectivity. So the question is inverted. Instead of asking which
+species would tolerate this site, Fauna asks which species are *recorded* at this site,
+and what their conservation status implies for anyone proposing to change the land.
 
-Documented adaptations for perennials (`scoring.js`):
+The rubric is IFC Performance Standard 6 (2012) and its Guidance Note GN6 (2019), the
+framework project finance already uses to decide whether land is critical habitat.
 
-- **Temperature** is scored on the growing-season mean (OpenCLIM's perennial variant)
-  rather than per-month minimums. Otherwise every deciduous temperate tree scores zero
-  in its own native range because of winter months.
-- **Annual regime gate**: a tree lives through the whole year, so the annual mean
-  temperature must sit inside the species' absolute envelope. Without this, arid
-  tropical species "qualify" on a four-month slice of a temperate summer.
-- **Frost kill** is tested year-round against KTMPR (killing temperature during
-  dormancy, KTMP as fallback) two ways: the standard dismo test (monthly mean minimum
-  within 4 C of the threshold) and the observed 10-year record low undercutting the
-  threshold outright. Tropical-class species with no cold data at all default to
-  frost-tender at 0 C; temperate species with no cold data show frost as "no data"
-  rather than silently passing.
-- **Obligate wetland gate**: species whose EcoCrop absolute drainage tolerates
-  only saturated soil (duckweed, cattail, mangroves; 55 species) are killed on
-  DEM slopes >= 4 degrees, with the reason on the card, and wear a "wetland"
-  trait chip everywhere. Flat ground stays unscored: the water table is not
-  visible from space, so the chip carries the requirement instead.
-- **Dormant-tree scoring**: a tree declaring deep dormant hardiness (KTMPR
-  <= -10 C) is scored on its growing season for temperature (months averaging
-  >= 5 C, capped by its cycle) and on the full year for rainfall. Without
-  this, a 12-month mean kills saskatoon in Winnipeg and window-rain starves
-  sugar maple in Toronto.
-- **Native evidence beats crop fields**: where a species' own mapped range
-  (Little/USGS polygons) or regional WCVP range covers the analysed point,
-  the annual-regime gate is waived and a frost kill demotes to a half
-  penalty, with the distrusted field named on the card. EcoCrop's hardiness
-  and envelope values are calibrated for cultivation, and they contradict
-  observed wild ranges for cold-climate natives. Evidence never revives a
-  true climate kill: the temperature and rainfall factors still rule.
-- **Frost margin**: reanalysis grid minima run warm against radiative valley and
-  highland night frosts (an ERA5 cell can record +1 C where growers see real
-  freezes; field-reported from highland Bolivia). When the observed record low
-  sits within 4 C of a species' kill threshold, the species takes a 0.5 frost
-  penalty and the card says why, instead of silently passing.
-- **Photoperiod** is an extension (no published EcoCrop implementation scores it).
-  Daylength comes from the Forsythe/CBM formula; months classify as short (<12 h),
-  neutral (12 to 14 h) or long (>14 h) with a half-hour tolerance at the boundaries.
-  A species whose photoperiod classes never occur at the site takes a 0.5 penalty.
-  "Tolerates all daylengths" scores 1; an empty field shows as "no data".
+**Criteria screened** (`fauna.js`):
 
-Ties are broken by centrality: how close the site sits to the center of each species'
-optimal range (triangular membership). Missing data never silently zeroes or passes a
-species: unknown factors show "no data" and stay out of the product, with the one
-deliberate exception of the tropical frost-tender default above.
+- **Criterion 1 — Critically Endangered / Endangered species.** Fires on the recorded
+  presence of a CR or EN species. The published threshold is ≥0.5% of the global
+  population *and* ≥5 reproductive units at the site.
+- **Criterion 2 — endemic / restricted-range species.** Fires when a species' extent of
+  occurrence is below 50,000 km², the GN6 restricted-range threshold for terrestrial
+  vertebrates. EOO is not available keylessly, so this reports **unknown** for
+  threatened species rather than passing them silently.
+- **Criterion 3 — migratory / congregatory species.** No keyless authority publishes
+  migratory status per species, and asserting it from memory would be exactly the kind
+  of unsourced claim this codebase refuses elsewhere. So it is *derived*: the share of a
+  species' local records falling in its best three consecutive months. An evenly
+  recorded resident lands at 3/12 = 0.25; a strict seasonal visitor approaches 1.0. The
+  0.70 cut is a screening heuristic, labelled as such wherever it surfaces.
+- **Criteria 4 and 5** (threatened ecosystems, key evolutionary processes) are not
+  screenable from occurrence data and are reported as unassessed rather than passed.
 
-Eight EcoCrop rows with corrupt envelopes (inverted ranges, e.g. Faidherbia albida
-with TMAX < TOPMX) are dropped at build time; they would be unscorable everywhere.
-Topsoil pH is the 0-15 cm thickness-weighted mean of the two SoilGrids layers.
+**Red List weighting.** CR/EN/VU/NT/LC follow the ordinal ranking of the IUCN Red List
+Categories and Criteria v3.1. Two deliberate choices:
 
-**Scale honesty.** Scoring runs on mesoclimate: ERA5 grid climate (~9 km,
-elevation-downscaled), SoilGrids 250 m, and latitude photoperiod. The site panel
-additionally reports microsite context: mean daily solar radiation (all weather
-included, so persistent cloud shows up), humidity and cloud cover (jointly a fog
-proxy; the Serra do Mar fog belt reads ~83% humidity, ~65% cloud), and slope with
-facing direction from the 90 m DEM. These are displayed, not scored: EcoCrop
-envelopes carry no radiation, aspect or fog requirements, and pretending otherwise
-would be false precision. True microclimate (cold-air pooling, canopy shading,
-coastal fog drip) needs field knowledge the tool flags rather than fakes. The
-obvious next scoring step is aspect-adjusted radiation and a fog-tolerance trait
-list for cloud-forest species.
+- **Data Deficient is weighted like a mid-threat species, not like Least Concern.** A DD
+  species is one nobody has been able to assess, and treating "unassessed" as "safe" is
+  the error screening exists to prevent.
+- **Not Evaluated scores `null`** — no data — and stays out of the risk product
+  entirely, the same discipline the plant engine applied to missing envelope fields.
 
-## The growth and carbon model
+**Risk tiers** are deterministic and every verdict states the rule that produced it, so
+a reviewer can disagree with the rule rather than with a black box:
 
-Class-level, not species-level: each species carries a growth class
-(tropical/temperate x fast/medium/slow, assigned by genus heuristic in
-`scripts/build_species.py`, editable there) and a conifer/broadleaf flag.
+| Tier | Rule |
+|---|---|
+| Critical | any CR species recorded, or an EN species plus a protected-area overlap |
+| High | any EN species, or overlap with a strictly protected area (IUCN I–IV), or ≥3 VU species |
+| Moderate | any VU or NT species, or a protected area overlapping or within 5 km |
+| Low | no threatened species recorded and no protected area within 5 km |
+| No data | zero occurrence records — an absence of finding, not a finding of absence |
 
-- **Height**: Chapman-Richards H(t) = Hmax(1-e^(-kt))^p with published fits per class
-  (loblolly pine, teak, Quercus pyrenaica anchor the temperate-fast, tropical-medium
-  and temperate-slow classes; Coble & Lee 2006, Sajjaduzzaman 2005, Diaz-Maroto 2010).
-  The teak k is from unmanaged stands and reads conservative; scale k, not p, for
-  site quality.
-- **Biomass**: Chave et al. 2014 Model 4 for tropical classes, Jenkins et al. 2003
-  group equations for temperate. DBH from height via per-class slenderness ratios.
-- **Carbon**: IPCC 2006 carbon fraction 0.47, root-to-shoot per class, CO2e = C x 44/12.
-- **Stand totals**: 1,111 stems/ha (3x3 m), a 0.65 mean-tree correction on the
-  dominant-height curve, 85% survival, capped at 200 t AGB/ha (IPCC Table 4.8).
-- **Shade**: crown diameter from Jucker et al. 2017 inverted, shade area = circle.
+## Survey effort, and what a "Low" verdict is worth
 
-`node test/check.mjs` asserts the whole chain against published validation anchors
-(a 10-year eucalyptus at ~28 m and ~530 kg CO2e, a 10-year oak at ~4.6 m and ~22 kg,
-daylength at four latitudes, and fixture climates for Berlin and Sao Paulo).
+This is the most important control in the tool. GBIF occurrence density reflects where
+observers went, not where animals are: a roadside pasture near a university city
+out-records a pristine forest interior by an order of magnitude. A Low risk reading over
+land nobody has ever surveyed means *no records*, which is not the same as *no species*.
+
+Every screening therefore reports a survey-effort level (none / sparse / fair / good)
+from record count, species count and year span, and anything below "fair" attaches a
+caveat to the verdict in the panel. Zero records does not return Low — it returns **No
+data**, with a verdict line that refuses to read as clearance.
+
+The same rule governs failures. When the protected-area lookup fails, the panel says the
+section is *unknown*, never *empty*: an Overpass outage must never be presented as
+evidence that land is unprotected.
+
+## What this tool cannot see
+
+Stated plainly, because a screening tool that oversells itself is worse than none:
+
+- **Population fractions.** Every PS6 threshold is written as a share of a species'
+  global population. Occurrence records cannot measure that. Fauna flags **candidate
+  triggers for assessment** and never returns a critical-habitat determination.
+- **Abundance.** A record count is an index of detection, not of how many animals live
+  there. Ten records can be one bird seen ten times.
+- **Cryptic and nocturnal species.** Bats, small mammals and night birds are
+  systematically under-recorded everywhere, including in well-surveyed areas.
+- **Habitat structure.** The engine sees species and boundaries, not vegetation, patch
+  size or connectivity — the things that actually determine whether fauna persists.
+  Land cover is the obvious next layer (see Extending it).
+- **Protected-area coverage gaps.** OSM protected-area coverage is excellent in Europe
+  and North America and uneven in parts of the tropics, and `protect_class` tagging is
+  incomplete everywhere. A missing area is a false negative on the screen.
+- **Reptiles, amphibians, fish, invertebrates.** Out of scope in this version. Amphibians
+  are the most threatened vertebrate class, so this is a real gap, not a rounding error.
 
 ## Data sources
 
 | Layer | Source | Access | License/terms |
 |---|---|---|---|
-| Species envelopes | FAO EcoCrop (2,568 species), OpenCLIM mirror | vendored at build time | attribute FAO |
-| Climate | Open-Meteo ERA5 archive | live, CORS, keyless | CC-BY 4.0, <10k calls/day |
-| Soil | SoilGrids 2.0, ISRIC | live, CORS, keyless | CC-BY 4.0, 5 req/min |
-| Occurrence | GBIF v1 API | live, CORS, keyless | attribute GBIF |
-| Native ranges | Kew WCVP v16 (TDWG L3 to ISO countries) | vendored at build time | CC BY 3.0 |
+| Occurrence records | GBIF v1 API | live, CORS, keyless | attribute GBIF |
+| Red List categories | IUCN Red List, via GBIF's `iucnRedListCategory` | live, CORS, keyless | attribute IUCN |
+| Protected areas | OpenStreetMap via Overpass | live, CORS, keyless | ODbL, attribution required |
+| Climate | Open-Meteo ERA5 archive + CMIP6 | live, CORS, keyless | CC-BY 4.0 |
 | Imagery | Esri World Imagery | tiles, keyless | attribution required |
 | Labels | CARTO dark_only_labels | tiles, keyless | attribution required |
 | Geocoding | Open-Meteo geocoding + BigDataCloud reverse | live, CORS, keyless | free tiers |
 
 Gotchas the implementation already handles, listed so nobody rediscovers them:
-Esri tiles are `{z}/{y}/{x}` (y first); Open-Meteo's monthly aggregation params are
-silently ignored (aggregate client-side); SoilGrids returns HTTP 200 with null means
-over urban areas, water and ocean (rendered as "no data", never an error); the EcoCrop
-CSV is windows-1252 encoded with both `''` and `'NA'` as missing and zeros as
-placeholders in GMIN/GMAX; GBIF silently falls back to genus-level matches, so name
-matches are gated on `rank === "SPECIES"`.
+
+- GBIF's `geometry` parameter takes WKT and requires **counter-clockwise winding**; a
+  clockwise ring is read as the polygon's complement and silently returns the whole
+  world minus your plot. `toWkt()` normalises winding and closes the ring, and
+  `test/check.mjs` asserts it — it is the highest-consequence silent failure in the
+  data layer.
+- GBIF facet counts default to a limit of 10, which quietly truncates a species list;
+  every facet call sets `facetLimit` explicitly.
+- The GBIF backbone matches below species rank, so genus-level and subspecies records
+  appear; results are gated on `rank === "SPECIES"`.
+- `iucnRedListCategory` returns 404 for unassessed taxa. That is Not Evaluated, not an
+  error, and is not logged as a failure.
+- OSM splits large parks across many ways; areas are de-duplicated by name.
+- Overpass rate-limits aggressively, so protected-area failure is modelled as unknown.
 
 ## Extending it
 
-The layers are deliberately decoupled: scoring reads only site vs envelope, growth
-reads only the class parameters, so each upgrade below is local.
+The layers are deliberately decoupled: `fauna.js` is a pure function of (species, site)
+and imports nothing, `gbif.js` and `protected.js` own their own I/O, so each upgrade
+below is local.
 
-- **Add a species**: append an object to `data/species.json` (schema is visible in any
-  entry; ranges are [absolute-min, optimal-min, optimal-max, absolute-max]) or add a
-  row source in `scripts/build_species.py` and rebuild.
-- **Add a scoring factor** (soil texture, drainage, salinity: all present in the raw
-  EcoCrop dump): keep a column in `build_species.py`, add one trapezoid in
-  `scoring.js`, one factor bar in `app.js`.
-- **Species-level growth**: merge the Zanne/Chave Global Wood Density Database by
-  taxon lookup to replace class-level wood density.
-- **Native ranges are in** (`scripts/build_natives.py`, `data/natives.json`): each
-  species carries the ISO country codes where Kew's World Checklist of Vascular
-  Plants (v16, Govaerts R (ed.) 2026, doi 10.34885/egs6-cp24, CC BY 3.0) records it
-  as native, resolved through the TDWG WGSRPD Level 3 regions (Brummitt 2001).
-  The UI flags native vs introduced for the analyzed country and offers a
-  "Native here" filter. Coverage: 1,017 of 1,021 species; an empty list means WCVP
-  records no natural native range (cultigens like Citrus), absence means no name
-  match (4 species). Caveats: 41 of 369 TDWG regions span several countries, so the
-  flag errs toward "native" (microstates inherit their region; Borneo species claim
-  BN/ID/MY); country granularity means Amazon-only natives still read "native" in
-  southern Brazil. Sub-national ranges (TDWG L3 point-in-polygon) are the
-  refinement path; invasiveness flags (GloNAF) remain a clean later add.
-  Re-run `build_natives.py` after any `build_species.py` rebuild; `data/wcvp.zip`
-  (84 MB) and `data/wgsrpd_level4.dbf` are build caches, safe to delete.
-- **Whole-box soil instead of center point**: ISRIC's WCS endpoint (maps.isric.org)
-  returns a small GeoTIFF for a bbox in one call, no rate limit observed; parse with
-  geotiff.js. ISRIC recommends WCS over the beta REST API for production.
-- **Future climate**: the Open-Meteo climate API (CMIP6, 1950 to 2050) accepts the
-  same daily variables; run the same scoring against a 2040 window to show how the
-  shortlist shifts.
-- **Suitability heatmap**: score per pixel instead of per box center and paint a
-  canvas overlay; the engine is already a pure function of (species, site).
-- **Seedling sourcing**: link each recommended species to nursery directories
-  (rngr.net for the US) the way Reforestation Hub does.
+- **Add a taxonomic class**: add its GBIF backbone key to `TAXON_KEYS` in `gbif.js`
+  (Amphibia 131, Reptilia 358, Insecta 216). Nothing in the model is bird- or
+  mammal-specific.
+- **Vendor IUCN range data** for Criterion 2: extent of occurrence per species is the
+  one field the keyless path cannot supply. IUCN's spatial download needs an account and
+  its terms restrict redistribution, so the pattern to follow is the one the plant app
+  used for Kew WCVP: a build script that produces a compact vendored lookup keyed by
+  GBIF species key, loaded as an optional layer that degrades to "unknown" when absent.
+- **Land cover**: ESA WorldCover 10 m is the obvious habitat-structure layer. It turns
+  "which species were seen here" into "which species could persist here", and it is the
+  single biggest upgrade available to this model.
+- **WDPA instead of OSM**: Protected Planet is authoritative; it needs a token, so it
+  belongs behind the same optional-vendored-layer pattern.
+- **Property boundary import**: the fork dropped the plant app's GeoJSON/KML/shapefile
+  importer. For corporate screening it is worth porting back — it is self-contained.
+- **Localisation**: this version is English-only. The fork removed a 12-language
+  dictionary whose every string was about plants.
+
+## Development
+
+```
+node test/check.mjs     # 81 assertions over the whole model layer, offline
+test/smoke.sh           # deep-link render test; needs network and Chrome
+```
+
+`test/check.mjs` asserts every documented decision rule — including the ones whose
+purpose is to refuse to answer: that zero records returns No data rather than Low, that
+a threatened species with no range data reports Criterion 2 as unknown rather than
+passing, and that a clockwise polygon is normalised before it reaches GBIF.
+
+## Provenance
+
+Forked from [Replantio](https://replantio.com), a reforestation-suitability tool by
+Guilherme David, MIT licensed. The map, drawing, geometry, site-sampling and panel
+architecture are its work and carried over largely intact. What was removed: the FAO
+EcoCrop suitability engine, the Chapman-Richards growth and carbon model, 1,021 plant
+species and their native-range, invasive and nursery-sourcing datasets, the Brazilian
+forest-code legal module, and the plant i18n dictionary. The MIT copyright notice is
+retained in `LICENSE`, as its terms require.
 
 ## Typography and palette
 
-IBM Plex Sans (UI) and IBM Plex Mono (coordinates and data readouts): a typeface
-family designed for technical products, with tabular figures and strong small-size
-legibility, chosen to read as a scientific instrument rather than a consumer app.
-Chart hues on the dark surface: temperature #d9a05b, precipitation #5cb8f0
-(chroma/contrast validated), suitability #55d97c.
+IBM Plex Sans (UI) and IBM Plex Mono (coordinates and data readouts), inherited: a
+typeface family designed for technical products, chosen to read as a scientific
+instrument rather than a consumer app. Red List categories carry the only saturated
+colour in the interface, running warm-to-cool from CR to LC, so threat level is legible
+before a word is read.
