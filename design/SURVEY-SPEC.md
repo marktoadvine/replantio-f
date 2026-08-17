@@ -1,5 +1,18 @@
 # Surveyor contributions: specification
 
+> **Superseded by `PRODUCT-SPEC.md`, and retained deliberately.**
+>
+> This document specified contributions to a *public* screening tool, where the party
+> being assessed can write to a shared evidence base. The product direction has since
+> moved to a private, single-practice tool, which removes that adversary — so the
+> threat model below is not live today, and the mechanisms it prescribes (R4, R7, the
+> audit log) survive in `PRODUCT-SPEC.md` reframed as defensibility features rather
+> than defences.
+>
+> It is kept because the threat model becomes live again at the pooling tier
+> (`PRODUCT-SPEC.md` phase 6): the moment data is shared beyond one practice, every
+> attack listed here applies again. Read it then, not before.
+
 Status: proposal. Nothing here is implemented.
 Canonical copy — review changes to this file, not to any rendered version of it.
 
